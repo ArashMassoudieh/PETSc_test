@@ -171,6 +171,34 @@ inline std::vector<double> tail_quantile_grid(int n_points = 101)
     return u;
 }
 
+// Boundary-refined node grid on [0,1] with a configurable refinement
+// strength, built by blending a uniform grid with tail_quantile_grid()'s
+// Chebyshev-type clustering:
+//   u_k = (1-refine)*k/(n-1) + refine*(0.5 - 0.5*cos(pi*k/(n-1)))
+// refine=0 reproduces the uniform grid exactly; refine=1 reproduces
+// tail_quantile_grid() exactly. Both terms share the same monotone-in-k
+// derivative sign over [0,1], so the blend stays strictly increasing (and
+// therefore a valid, non-degenerate node set) for any refine in [0,1].
+inline std::vector<double> boundary_refined_grid(int n_points, double refine)
+{
+    refine = std::max(0.0, std::min(1.0, refine));
+    std::vector<double> u(n_points);
+    if (n_points <= 1) {
+        if (n_points == 1) u[0] = 0.0;
+        return u;
+    }
+    for (int k = 0; k < n_points; ++k) {
+        const double t = static_cast<double>(k) / (n_points - 1);
+        const double cheb = 0.5 - 0.5 * std::cos(M_PI * t);
+        u[k] = (1.0 - refine) * t + refine * cheb;
+    }
+    // Guard against floating-point round-off so callers that require exact
+    // endpoints (e.g. Grid2D::setNonuniformYNodes) always get them.
+    u.front() = 0.0;
+    u.back()  = 1.0;
+    return u;
+}
+
 // Evaluate invcdf on the shared tail-concentrated grid once per realization;
 // callers cache the result and reuse it for every pairwise distance, instead
 // of re-interpolating on every comparison (needed since multi-start
