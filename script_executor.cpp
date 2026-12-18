@@ -51,6 +51,7 @@ SimParams buildSimParams(const ScriptContext& ctx)
     P.nx              = geti("nx",   300);
     P.ny              = geti("ny",   100);
     P.nu              = geti("nu",    20);
+    P.nu_boundary_refine = getd("nu_boundary_refine", 0.0);
     P.Lx              = getd("Lx",   3.0);
     P.Ly              = getd("Ly",   1.0);
     P.nReal_default   = geti("n_realizations", 20);

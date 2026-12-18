@@ -33,6 +33,18 @@ static inline double du_from_nu(int nu)
     return (nu > 0) ? (1.0 / double(nu)) : 1.0;
 }
 
+// Velocity-rank node positions for the u-direction grid: uniform
+// (u_j = j/(nu-1), today's placement) when refine<=0, else
+// boundary_refined_grid()'s boundary-clustered nodes over [0,1].
+static inline std::vector<double> make_u_nodes(int nu, double refine)
+{
+    if (refine > 0.0) return boundary_refined_grid(nu, refine);
+    std::vector<double> u(nu);
+    for (int j = 0; j < nu; ++j)
+        u[j] = (nu <= 1) ? 0.0 : static_cast<double>(j) / (nu - 1);
+    return u;
+}
+
 // ============================================================================
 // Forward declarations for file-local helpers (static)
 // ============================================================================
@@ -224,6 +236,7 @@ static void write_run_manifest(
     f << "nx=" << P.nx << "\n";
     f << "ny=" << P.ny << "\n";
     f << "nu=" << P.nu << "\n";
+    f << "nu_boundary_refine=" << P.nu_boundary_refine << "\n";
     f << "Lx=" << P.Lx << "\n";
     f << "Ly=" << P.Ly << "\n";
     f << "correlation_ls_x=" << P.correlation_ls_x << "\n";
@@ -922,7 +935,9 @@ static bool run_fine_loop_collect(
                 qx_inverse_cdf = g.extractFieldCDF("qx", Grid2D::ArrayKind::Fx, 100, 1e-6);
                 qx_pdf         = g.extractFieldPDF("qx", Grid2D::ArrayKind::Fx, 50,  1e-6, true);
 
-                qx_inverse_cdf = qx_inverse_cdf.make_uniform(du_from_nu(P.nu));
+                qx_inverse_cdf = (P.nu_boundary_refine > 0.0)
+                    ? qx_inverse_cdf.interpol(make_u_nodes(P.nu, P.nu_boundary_refine))
+                    : qx_inverse_cdf.make_uniform(du_from_nu(P.nu));
                 qx_inverse_cdf.writefile(joinPath(fine_dir, pfx + "qx_inverse_cdf.txt"));
                 qx_pdf.writefile(joinPath(fine_dir, pfx + "qx_pdf.txt"));
 
@@ -1909,6 +1924,9 @@ static bool run_upscaled_per_realization(
     // second grid dimension therefore has nu bins over the unit interval.
     Grid2D g_u(nx, nu, Lx, 1.0);
 
+    const std::vector<double> u_nodes = make_u_nodes(nu, P.nu_boundary_refine);
+    if (P.nu_boundary_refine > 0.0) g_u.setNonuniformYNodes(u_nodes);
+
     switch (opts.upscaled_mixing_model) {
     case RunOptions::UpscaledMixingModel::Exponential:
         g_u.VelocityCorrelationModel = Grid2D::velocity_correlation_model::exponential;
@@ -1938,7 +1956,7 @@ static bool run_upscaled_per_realization(
     qy_u.resize(qy_size, 0.0);
 
     for (int j = 0; j < nu; ++j) {
-        double u = (nu <= 1) ? 0.0 : static_cast<double>(j) / (nu - 1);
+        double u = u_nodes[j];
         double v_at_u = invcdf_use.interpol(u);
         for (int i = 0; i < nx + 1; ++i) {
             int id = j * (nx + 1) + i;
@@ -2019,6 +2037,9 @@ static bool run_upscaled(
     // The upscaled model's second dimension is velocity-rank u, not physical y.
     Grid2D g_u(nx, nu, Lx, 1.0);
 
+    const std::vector<double> u_nodes = make_u_nodes(nu, P.nu_boundary_refine);
+    if (P.nu_boundary_refine > 0.0) g_u.setNonuniformYNodes(u_nodes);
+
     switch (opts.upscaled_mixing_model) {
     case RunOptions::UpscaledMixingModel::Exponential:
         g_u.VelocityCorrelationModel = Grid2D::velocity_correlation_model::exponential;
@@ -2050,7 +2071,7 @@ static bool run_upscaled(
     qy_u.resize(qy_size, 0.0);
 
     for (int j = 0; j < nu; ++j) {
-        double u = (nu <= 1) ? 0.0 : static_cast<double>(j) / (nu - 1);
+        double u = u_nodes[j];
         double v_at_u = invcdf_mean.interpol(u);
 
         for (int i = 0; i < nx + 1; ++i) {

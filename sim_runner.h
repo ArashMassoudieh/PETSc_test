@@ -256,6 +256,12 @@ struct SimParams
     int ny = 0;
     int nu = 0;
 
+    // Velocity-rank (u) grid refinement toward u=0/u=1, where the mixing
+    // diffusion coefficient degenerates. 0 = uniform u-grid (default,
+    // today's behavior). In (0,1], nodes follow boundary_refined_grid()
+    // (clustering.h): 1.0 reproduces its full Chebyshev-type clustering.
+    double nu_boundary_refine = 0.0;
+
     double Lx = 0.0;
     double Ly = 0.0;
 
