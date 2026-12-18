@@ -206,9 +206,9 @@ int main(int argc, char** argv)
         }
         else if (a.rfind("--clustering-metric=", 0) == 0) {
             const std::string m = a.substr(std::string("--clustering-metric=").size());
-            if (m != "velocity_lc" && m != "lc_only" && m != "velocity") {
+            if (m != "velocity_lc" && m != "lc_only" && m != "velocity" && m != "velocity_lc_v2") {
                 if (rank == 0) {
-                    std::cerr << "ERROR: --clustering-metric must be velocity_lc, lc_only, or velocity\n";
+                    std::cerr << "ERROR: --clustering-metric must be velocity_lc, lc_only, velocity, or velocity_lc_v2\n";
                 }
                 return 2;
             }

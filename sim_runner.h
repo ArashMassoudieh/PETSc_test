@@ -141,7 +141,7 @@ struct RunOptions
     // - Run upscaling on representatives, weight average the BTCs
     bool use_representative_clustering = false;
     int num_representatives = 10;  // if clustering enabled, cluster into this many representatives
-    std::string clustering_metric = "velocity_lc"; // "velocity_lc", "lc_only", "all"
+    std::string clustering_metric = "velocity_lc"; // "velocity_lc", "lc_only", "velocity", "velocity_lc_v2"
 };
 
 // -----------------------------

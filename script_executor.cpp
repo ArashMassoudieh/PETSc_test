@@ -164,9 +164,9 @@ RunOptions buildRunOptions(const ScriptContext& ctx)
         // success count is known; it cannot be checked here.
         if (ctx.has("clustering_metric")) {
             const std::string m = lower(ctx.expand(ctx.get("clustering_metric")));
-            if (m != "velocity_lc" && m != "lc_only" && m != "velocity") {
+            if (m != "velocity_lc" && m != "lc_only" && m != "velocity" && m != "velocity_lc_v2") {
                 throw std::invalid_argument(
-                    "clustering_metric must be velocity_lc, lc_only, or velocity");
+                    "clustering_metric must be velocity_lc, lc_only, velocity, or velocity_lc_v2");
             }
             opts.clustering_metric = m;
         }
