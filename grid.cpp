@@ -44,6 +44,40 @@ Grid2D::Grid2D(int nx, int ny, double Lx, double Ly)
 {
 }
 
+void Grid2D::setNonuniformYNodes(const std::vector<double>& nodes)
+{
+    if (static_cast<int>(nodes.size()) != ny_)
+        throw std::invalid_argument("setNonuniformYNodes: nodes.size() must equal ny()");
+    if (ny_ < 2)
+        throw std::invalid_argument("setNonuniformYNodes: ny() must be >= 2");
+
+    const double tol = 1e-9 * std::max(1.0, Ly_);
+    if (std::fabs(nodes.front() - 0.0) > tol || std::fabs(nodes.back() - Ly_) > tol)
+        throw std::invalid_argument("setNonuniformYNodes: nodes must span exactly [0, Ly()]");
+    for (int j = 1; j < ny_; ++j)
+        if (!(nodes[j] > nodes[j - 1]))
+            throw std::invalid_argument("setNonuniformYNodes: nodes must be strictly increasing");
+
+    yNode_ = nodes;
+    yNode_.front() = 0.0;
+    yNode_.back()  = Ly_;
+
+    yFaceMid_.assign(ny_ - 1, 0.0);
+    for (int j = 0; j < ny_ - 1; ++j)
+        yFaceMid_[j] = 0.5 * (yNode_[j] + yNode_[j + 1]);
+
+    // Node-centered control volumes: row j spans from the previous interior
+    // face to the next one, with the two boundary rows' volumes extending
+    // out to the domain edges (y=0 and y=Ly_) rather than to a neighbor.
+    yCellWidth_.assign(ny_, 0.0);
+    yCellWidth_[0] = yFaceMid_[0] - 0.0;
+    for (int j = 1; j < ny_ - 1; ++j)
+        yCellWidth_[j] = yFaceMid_[j] - yFaceMid_[j - 1];
+    yCellWidth_[ny_ - 1] = Ly_ - yFaceMid_[ny_ - 2];
+
+    nonuniformY_ = true;
+}
+
 void Grid2D::forEachCell(const std::function<void(int,int)>& f) const {
     for (int j=0; j<ny_; ++j)
         for (int i=0; i<nx_; ++i)
@@ -943,6 +977,10 @@ void Grid2D::assignFromTimeSeries(
 double Grid2D::interpolate(const std::string& name, ArrayKind kind,
                            double x, double y, bool clamp) const
 {
+    if (nonuniformY_)
+        throw std::runtime_error("Grid2D::interpolate: not implemented for a non-uniform y-grid "
+                                  "(setNonuniformYNodes was called); use getFieldValueAt/getAverageAlongY instead");
+
     const double Lx = nx_ * dx_;
     const double Ly = ny_ * dy_;
 
@@ -1278,9 +1316,6 @@ void Grid2D::addTransportYTerms(int i, int j, double dt, double D, double porosi
                                 std::vector<PetscScalar>& vals) const
 {
     const int NY = ny();
-    const double DY = dy();
-    const double inv_dy  = 1.0 / DY;
-    const double inv_dy2 = 1.0 / (DY*DY);
 
     // Check if variable diffusion field exists
     bool has_D_y = hasFlux("D_y");
@@ -1304,10 +1339,60 @@ void Grid2D::addTransportYTerms(int i, int j, double dt, double D, double porosi
     double v_south = (j > 0)     ? getVelocityY(i, j, porosity)   : 0.0;
     double v_north = (j < NY-1)  ? getVelocityY(i, j+1, porosity) : 0.0;
 
+    if (!nonuniformY_) {
+        // ---- Uniform-grid stencil (unchanged) ----
+        const double DY = dy();
+        const double inv_dy  = 1.0 / DY;
+        const double inv_dy2 = 1.0 / (DY*DY);
+
+        // ---- Interior ----
+        if (j > 0 && j < NY-1) {
+            double aS = std::max(v_south, 0.0) * inv_dy + D_south * inv_dy2;
+            double aN = -std::min(v_north, 0.0) * inv_dy + D_north * inv_dy2;
+            diag += aS + aN;
+            cols.push_back(cellToPetscIndex(i, j-1));
+            vals.push_back(-aS);
+            cols.push_back(cellToPetscIndex(i, j+1));
+            vals.push_back(-aN);
+        }
+        // ---- Bottom boundary ----
+        else if (j == 0) {
+            double aN = -std::min(v_north, 0.0) * inv_dy + D_north * inv_dy2;
+            diag += aN;
+            if (NY > 1) {
+                cols.push_back(cellToPetscIndex(i, j+1));
+                vals.push_back(-aN);
+            }
+            // no south face (Neumann)
+        }
+        // ---- Top boundary ----
+        else if (j == NY-1) {
+            double aS = std::max(v_south, 0.0) * inv_dy + D_south * inv_dy2;
+            diag += aS;
+            cols.push_back(cellToPetscIndex(i, j-1));
+            vals.push_back(-aS);
+            // no north face (Neumann)
+        }
+        return;
+    }
+
+    // ---- Non-uniform grid: node-centered finite-volume stencil ----
+    //
+    // Conservative FV on a node-centered mesh: the flux between rows j and
+    // j+1 is divided by the distance between their node positions (for the
+    // gradient) and, separately, by the *local* control-volume width w_j
+    // (for the volume-to-rate conversion). The two coincide only when the
+    // mesh is uniform, which is exactly when this reduces to the inv_dy /
+    // inv_dy^2 formulas above.
+    const double w_j = yCellWidth_[j];
+    const double inv_wj = 1.0 / w_j;
+
     // ---- Interior ----
     if (j > 0 && j < NY-1) {
-        double aS = std::max(v_south, 0.0) * inv_dy + D_south * inv_dy2;
-        double aN = -std::min(v_north, 0.0) * inv_dy + D_north * inv_dy2;
+        const double d_south = yNode_[j] - yNode_[j-1];
+        const double d_north = yNode_[j+1] - yNode_[j];
+        double aS = std::max(v_south, 0.0) * inv_wj + D_south / (d_south * w_j);
+        double aN = -std::min(v_north, 0.0) * inv_wj + D_north / (d_north * w_j);
         diag += aS + aN;
         cols.push_back(cellToPetscIndex(i, j-1));
         vals.push_back(-aS);
@@ -1316,7 +1401,8 @@ void Grid2D::addTransportYTerms(int i, int j, double dt, double D, double porosi
     }
     // ---- Bottom boundary ----
     else if (j == 0) {
-        double aN = -std::min(v_north, 0.0) * inv_dy + D_north * inv_dy2;
+        const double d_north = yNode_[j+1] - yNode_[j];
+        double aN = -std::min(v_north, 0.0) * inv_wj + D_north / (d_north * w_j);
         diag += aN;
         if (NY > 1) {
             cols.push_back(cellToPetscIndex(i, j+1));
@@ -1326,7 +1412,8 @@ void Grid2D::addTransportYTerms(int i, int j, double dt, double D, double porosi
     }
     // ---- Top boundary ----
     else if (j == NY-1) {
-        double aS = std::max(v_south, 0.0) * inv_dy + D_south * inv_dy2;
+        const double d_south = yNode_[j] - yNode_[j-1];
+        double aS = std::max(v_south, 0.0) * inv_wj + D_south / (d_south * w_j);
         diag += aS;
         cols.push_back(cellToPetscIndex(i, j-1));
         vals.push_back(-aS);
@@ -2359,14 +2446,18 @@ void Grid2D::computeMixingDiffusionCoefficient()
         for (int i = 0; i < nx_; ++i) {
             int idx = j * nx_ + i;
 
-            // Compute u at this face: face j is at u = j/ny_
-            double u = static_cast<double>(j) / static_cast<double>(ny_);
-
             // At boundaries u=0 and u=1, phi(Phi^{-1}(u)) = 0, so D_y = 0
             if (j == 0 || j == ny_) {
                 D_y[idx] = 0.0;
                 continue;
             }
+
+            // Compute u at this face: face j sits between rows j-1 and j.
+            // Uniform grid: evenly spaced at u = j/ny_. Non-uniform grid:
+            // the midpoint between the two rows' actual node positions.
+            double u = nonuniformY_
+                           ? (yFaceMid_[j - 1] / Ly_)
+                           : (static_cast<double>(j) / static_cast<double>(ny_));
 
             // Get velocity at this location (average from neighboring cells)
             double vx;
@@ -2414,16 +2505,27 @@ double Grid2D::getFieldValueAt(const std::string& field_name, double x, double y
 
     // Find grid indices that bracket (x,y)
     double xi = x / dx_;
-    double yj = y / dy_;
 
     int i0 = static_cast<int>(std::floor(xi));
-    int j0 = static_cast<int>(std::floor(yj));
     int i1 = std::min(i0 + 1, nx_ - 1);
-    int j1 = std::min(j0 + 1, ny_ - 1);
-
-    // Interpolation weights
     double alpha_x = xi - i0;
-    double alpha_y = yj - j0;
+
+    int j0, j1;
+    double alpha_y;
+    if (!nonuniformY_) {
+        double yj = y / dy_;
+        j0 = static_cast<int>(std::floor(yj));
+        j1 = std::min(j0 + 1, ny_ - 1);
+        alpha_y = yj - j0;
+    } else {
+        // Binary search for the node interval bracketing y.
+        auto it_y = std::upper_bound(yNode_.begin(), yNode_.end(), y);
+        int k = static_cast<int>(it_y - yNode_.begin());
+        j0 = std::max(0, std::min(ny_ - 2, k - 1));
+        j1 = j0 + 1;
+        const double span = yNode_[j1] - yNode_[j0];
+        alpha_y = (span > 0.0) ? (y - yNode_[j0]) / span : 0.0;
+    }
 
     // Bilinear interpolation
     const auto& field = it->second;
@@ -2454,12 +2556,20 @@ double Grid2D::getAverageAlongY(const std::string& field_name, double x) const
     // Sample along y at ny_ points
     double sum = 0.0;
 
-    for (int j = 0; j < ny_; j++) {
-        double y = j * dy_;
-        sum += getFieldValueAt(field_name, x, y);
+    if (!nonuniformY_) {
+        for (int j = 0; j < ny_; j++) {
+            double y = j * dy_;
+            sum += getFieldValueAt(field_name, x, y);
+        }
+        return sum / static_cast<double>(ny_);
     }
 
-    return sum / static_cast<double>(ny_);
+    // Non-uniform: weight each row by its control-volume width so the
+    // result is still a proper du-average (sum of widths == Ly_).
+    for (int j = 0; j < ny_; j++) {
+        sum += getFieldValueAt(field_name, x, yNode_[j]) * yCellWidth_[j];
+    }
+    return sum / Ly_;
 }
 
 double Grid2D::getAverageAlongYFromGPU(double x) const
@@ -2486,14 +2596,21 @@ double Grid2D::getAverageAlongYFromGPU(double x) const
 
     // Sum all values in this column
     double sum = 0.0;
-    for (int j = 0; j < NY; j++) {
-        int global_idx = j * NX + i;
-        sum += c_array[global_idx];
+    if (!nonuniformY_) {
+        for (int j = 0; j < NY; j++) {
+            int global_idx = j * NX + i;
+            sum += c_array[global_idx];
+        }
+    } else {
+        for (int j = 0; j < NY; j++) {
+            int global_idx = j * NX + i;
+            sum += c_array[global_idx] * yCellWidth_[j];
+        }
     }
 
     VecRestoreArrayRead(c_current_->raw(), &c_array);
 
-    return sum / static_cast<double>(NY);
+    return nonuniformY_ ? (sum / Ly_) : (sum / static_cast<double>(NY));
 }
 void Grid2D::setBTCLocations(const std::vector<double>& locations)
 {

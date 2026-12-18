@@ -58,6 +58,30 @@ public:
    */
     Grid2D(int nx, int ny, double Lx, double Ly);
 
+    /**
+     * @brief Opt this grid into a non-uniform y-direction node layout
+     * (e.g. boundary-refined, for a velocity-rank u-grid where the
+     * diffusion coefficient degenerates near u=0/u=1).
+     *
+     * @p nodes.size() must equal ny(), must be strictly increasing, and
+     * must span exactly [0, Ly()] (nodes.front()==0, nodes.back()==Ly()).
+     * Row j is thereafter located at y = nodes[j] instead of j*dy(); the
+     * y-direction transport stencil (addTransportYTerms),
+     * computeMixingDiffusionCoefficient(), and the y-averaging helpers
+     * (getAverageAlongY, getAverageAlongYFromGPU, getFieldValueAt) switch
+     * to a node-centered finite-volume formulation that is exact in the
+     * uniform-spacing limit but correct for arbitrary monotone spacing.
+     *
+     * This is strictly additive/opt-in: a Grid2D that never calls this
+     * keeps today's uniform dy()-based behavior byte-for-byte. Only the
+     * x-direction-independent y-stencil is affected; dx()/addTransportXTerms
+     * and any other Grid2D instance are untouched. A handful of generic,
+     * unused-by-the-upscaling-pipeline utilities (interpolate(), VTI output)
+     * do not support the non-uniform mode and throw if called on such a grid.
+     */
+    void setNonuniformYNodes(const std::vector<double>& nodes);
+    bool isNonuniformY() const { return nonuniformY_; }
+
     int nx() const { return nx_; }
     int ny() const { return ny_; }
     double Lx() const { return Lx_; }
@@ -664,6 +688,12 @@ public:
 private:
     int nx_, ny_;
     double Lx_, Ly_, dx_, dy_;
+
+    // Non-uniform y-direction node layout (opt-in via setNonuniformYNodes).
+    bool nonuniformY_ = false;
+    std::vector<double> yNode_;      // size ny_: row j's y-position, strictly increasing, [0]=0, [ny_-1]=Ly_
+    std::vector<double> yCellWidth_; // size ny_: control-volume width of row j
+    std::vector<double> yFaceMid_;   // size ny_-1: midpoint(yNode_[j], yNode_[j+1]), the interior face between rows j and j+1
 
     // Transport properties
     std::unique_ptr<PETScVector> c_current_;
